@@ -23,6 +23,7 @@ install -d -o ate -g ate -m 700 /var/lib/ate "$state_home"
 
 python3 -m venv /opt/ate
 /opt/ate/bin/pip install --quiet --upgrade --force-reinstall "$wheel"
+chown -R ate:ate /opt/ate
 
 # 'ate' and 'res' run as the service user so 'ate auth' over SSH edits the service's own state.
 for name in ate res; do
@@ -49,7 +50,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/ate
+ReadWritePaths=/var/lib/ate /opt/ate
 
 [Install]
 WantedBy=multi-user.target

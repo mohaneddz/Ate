@@ -98,6 +98,45 @@ class LinuxInstallTests(unittest.TestCase):
         self.assertEqual((self.app_dir / "ate").read_bytes(), b"old")
 
 
+class ServerPackageTests(unittest.TestCase):
+    def test_only_writable_virtual_environment_packages_are_supported(self):
+        with tempfile.TemporaryDirectory() as work:
+            prefix = Path(work).resolve()
+            package = prefix / "lib" / "reserve_cli"
+            package.mkdir(parents=True)
+            with patch.object(update, "__file__", str(package / "update.py")), \
+                    patch.object(update.sys, "prefix", str(prefix)), \
+                    patch.object(update.sys, "base_prefix", str(prefix / "base")), \
+                    patch.object(update, "on_linux", return_value=True), \
+                    patch.object(update.os, "access", return_value=True):
+                self.assertEqual(update.linux_package_prefix(), prefix)
+                with patch.object(update.os, "access", return_value=False):
+                    self.assertIsNone(update.linux_package_prefix())
+                with patch.object(update.sys, "base_prefix", str(prefix)):
+                    self.assertIsNone(update.linux_package_prefix())
+
+    def test_package_install_checks_digest_and_uses_only_the_bundled_wheel(self):
+        release = update.Release("1.2.3", "v1.2.3")
+        payload = io.BytesIO()
+        with tarfile.open(fileobj=payload, mode="w:gz") as bundle:
+            info = tarfile.TarInfo("Ate-1.2.3-linux/ate_cli-1.2.3-py3-none-any.whl")
+            info.size = 5
+            bundle.addfile(info, io.BytesIO(b"wheel"))
+        data = payload.getvalue()
+        with patch.object(update, "on_linux", return_value=True), \
+                patch.object(update, "download", side_effect=lambda url, path: path.write_bytes(data)), \
+                patch.object(update, "published_digest", return_value=hashlib.sha256(data).hexdigest()) as digest, \
+                patch.object(update.subprocess, "run", return_value=Mock(returncode=0)) as install:
+            update.install_linux_package(release)
+            self.assertIn("--no-index", install.call_args.args[0])
+            self.assertIn("--no-deps", install.call_args.args[0])
+            install.reset_mock()
+            digest.return_value = "0" * 64
+            with self.assertRaisesRegex(update.UpdateError, "checksum"):
+                update.install_linux_package(release)
+            install.assert_not_called()
+
+
 class BackgroundCheckTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)

@@ -153,6 +153,16 @@ class ServeTests(unittest.TestCase):
     def message(self, chat_id, text, kind="private"):
         return {"update_id": 7, "message": {"chat": {"id": chat_id, "type": kind}, "text": text}}
 
+    def test_background_update_restarts_the_server_after_installation(self):
+        self.store.delete("telegram")
+        self.store.write("update", {"installed_version": "99.0.0"})
+        with patch("reserve_cli.serve.cli.main", return_value=1), \
+                patch("reserve_cli.serve.updater.background", return_value=(["updated"], [])) as check, \
+                patch("reserve_cli.serve.os.execv") as restart:
+            serve(self.store, cycles=1, clock=lambda: 0, sleep=lambda _: None)
+        check.assert_called_once_with(self.store)
+        restart.assert_called_once()
+
     def test_only_the_paired_private_chat_is_answered(self):
         bot, commands = Mock(), Mock()
         commands.handle.return_value = "reply"

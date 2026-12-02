@@ -135,6 +135,18 @@ def windows_install_root() -> Path | None:
     return root if root == program_files / "Ate" and executable.parent.name == "bin" else None
 
 
+def linux_package_prefix() -> Path | None:
+    """Allow package updates only in a writable, isolated virtual environment."""
+    if not on_linux() or getattr(sys, "frozen", False) or sys.prefix == sys.base_prefix:
+        return None
+    prefix = Path(sys.prefix).resolve()
+    package = Path(__file__).resolve().parent
+    if not package.is_relative_to(prefix) or not os.access(prefix, os.W_OK) \
+            or not os.access(package.parent, os.W_OK):
+        return None
+    return prefix
+
+
 def windows_task_ready() -> bool:
     try:
         result = subprocess.run(["schtasks", "/Query", "/TN", UPDATE_TASK], capture_output=True,
@@ -147,7 +159,7 @@ def windows_task_ready() -> bool:
 def blocker() -> str | None:
     """Why this copy cannot update itself, or None when it can."""
     if on_linux():
-        if linux_app_dir() is None:
+        if linux_app_dir() is None and linux_package_prefix() is None:
             return "This copy was not installed by the Ate installer, so update it the way you installed it."
         return None
     if on_windows():
@@ -187,6 +199,32 @@ def install_linux(release: Release, app_dir: Path) -> None:
         if check.returncode or release.version not in check.stdout:
             raise UpdateError("The new program did not report the expected version; nothing was changed.")
         os.replace(staged, app_dir / "ate")
+
+
+def install_linux_package(release: Release) -> None:
+    """Install the wheel from the checksum-verified official Linux archive."""
+    name = archive_name(release.version)
+    wheel_name = f"ate_cli-{release.version}-py3-none-any.whl"
+    with tempfile.TemporaryDirectory(prefix="ate-update-") as work:
+        archive = Path(work) / name
+        download(f"{DOWNLOAD_URL}/{release.tag}/{name}", archive)
+        if file_digest(archive) != published_digest(release):
+            raise UpdateError("The download does not match its published checksum; nothing was changed.")
+        wheel = Path(work) / wheel_name
+        try:
+            with tarfile.open(archive, "r:gz") as bundle:
+                info = bundle.getmember(f"Ate-{release.version}-linux/{wheel_name}")
+                if not info.isfile() or info.size > MAX_DOWNLOAD:
+                    raise UpdateError("The archive does not contain a usable wheel.")
+                with bundle.extractfile(info) as source, wheel.open("wb") as target:
+                    target.write(source.read())
+            result = subprocess.run([sys.executable, "-m", "pip", "install", "--no-index",
+                                     "--no-deps", "--disable-pip-version-check", str(wheel)],
+                                    capture_output=True, timeout=120)
+        except (KeyError, tarfile.TarError, OSError, subprocess.TimeoutExpired) as exc:
+            raise UpdateError("The server package update failed.") from exc
+        if result.returncode:
+            raise UpdateError("The server package update failed; check the virtual environment permissions.")
 
 
 def install_windows() -> str:
@@ -232,7 +270,10 @@ def apply(release: Release) -> str:
         raise UpdateError(reason)
     if on_windows():
         return install_windows()
-    install_linux(release, linux_app_dir())
+    if linux_package_prefix() is not None:
+        install_linux_package(release)
+    else:
+        install_linux(release, linux_app_dir())
     return release.version
 
 
@@ -277,7 +318,7 @@ def background(store: Store) -> tuple[list[str], list[str]]:
                         start_windows_update()
                         logs.append(f"Updating Ate from {__version__} to {release.version}.")
                     else:
-                        apply(release)
+                        state["installed_version"] = apply(release)
                         logs.append(f"Ate {release.version} is installed and starts with the next run.")
             store.write("update", state)
     except (UpdateError, ValueError, OSError) as exc:

@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 from datetime import datetime
+import os
+import sys
 import time
 
-from . import cli
+from . import cli, update as updater
 from .botcommands import COMMANDS, Commands
 from .config import DEFAULT_MINUTES, interval_minutes
 from .store import Store
-from .telegram import TelegramBot, TelegramError
+from .telegram import Notifier, TelegramBot, TelegramError
+from .version import __version__
 
 POLL_SECONDS = 25
 ERROR_PAUSE_SECONDS = 20
@@ -52,6 +55,15 @@ def serve(store: Store, *, cycles: int | None = None, clock=time.monotonic, slee
             if clock() >= next_check:
                 code = cli.main(["--state-dir", str(store.directory), "run"])
                 log(f"Booking check finished with code {code}.")
+                lines, alerts = updater.background(store)
+                for line in lines:
+                    log(line)
+                Notifier(store).deliver(alerts, log)
+                installed = store.read("update", {}).get("installed_version")
+                if installed and updater.is_newer(installed, __version__):
+                    log(f"Restarting Ate to run {installed}.")
+                    args = sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv
+                    os.execv(sys.executable, [sys.executable, *args])
                 next_check = clock() + check_interval(store) * 60
             try:
                 config = store.read("telegram")
