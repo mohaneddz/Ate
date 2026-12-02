@@ -70,8 +70,18 @@ class Client:
         try:
             response = self.session.request(method, base + path, timeout=(15, 35),
                                             allow_redirects=False, **kwargs)
-        except requests.RequestException:
-            raise ApiError("Network request failed; no automatic retry was made.") from None
+        except requests.RequestException as exc:
+            stage = stage_label(base, path)
+            if isinstance(exc, requests.exceptions.SSLError):
+                reason = "TLS connection failed"
+            elif isinstance(exc, requests.Timeout):
+                reason = "request timed out"
+            elif isinstance(exc, requests.ConnectionError):
+                reason = "connection failed or was closed by the server"
+            else:
+                reason = "network request failed"
+            raise ApiError(f"The {stage} {reason}; no automatic retry was made.",
+                           stage=stage) from None
         if not 200 <= response.status_code < 300:
             stage = stage_label(base, path)
             raise ApiError(f"The {stage} returned HTTP {response.status_code}; response content withheld.",

@@ -198,6 +198,22 @@ class ProtocolTests(unittest.TestCase):
         self.assertNotIn("SECRET", str(result.exception))
         self.assertFalse(send.call_args.kwargs["allow_redirects"])
 
+    def test_network_errors_identify_stage_without_rejecting_credentials(self):
+        for error, reason in [(requests.Timeout, "timed out"),
+                              (requests.ConnectionError, "connection failed"),
+                              (requests.exceptions.SSLError, "TLS connection failed")]:
+            with self.subTest(error=error):
+                client = Client(PROFILE)
+                self.addCleanup(client.close)
+                with patch.object(client.session, "request", side_effect=error("SECRET")) as send:
+                    with self.assertRaises(ApiError) as result:
+                        client._request("POST", "https://api-webetu.mesrs.dz/api", "/authentication/v1/")
+                self.assertIn("university login", str(result.exception))
+                self.assertIn(reason, str(result.exception))
+                self.assertNotIn("SECRET", str(result.exception))
+                self.assertFalse(result.exception.credential_rejected)
+                self.assertEqual(send.call_count, 1)
+
 
 class SchedulerTests(unittest.TestCase):
     @patch("reserve_cli.cli.now_local", return_value=datetime(2026, 10, 3, 20, tzinfo=ZoneInfo("Africa/Algiers")))
