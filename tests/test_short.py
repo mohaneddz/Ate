@@ -150,7 +150,7 @@ class ShortCommandTests(unittest.TestCase):
         self.assertEqual(self.output.getvalue(), "")
         self.store.write("run_state", {"failures": 1, "last_error": "The meal service returned HTTP 500"})
         stall_warning(self.console, self.store)
-        self.assertIn("will retry", self.output.getvalue())
+        self.assertIn("will retry", " ".join(self.output.getvalue().split()))
         self.store.write("run_state", {"authentication_blocked": True})
         stall_warning(self.console, self.store)
         self.assertIn("suspended", self.output.getvalue())
