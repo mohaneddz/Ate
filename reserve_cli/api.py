@@ -56,7 +56,8 @@ class Client:
     def __init__(self, profile: dict):
         self.profile = profile
         self.session = requests.Session()
-        self.session.headers["User-Agent"] = "AteCLI/0.5"
+        # Webetu closes login connections from non-mobile client agents.
+        self.session.headers["User-Agent"] = "okhttp/4.12.0"
         self.context = None
         self.meal_token = None
 

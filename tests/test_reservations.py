@@ -150,6 +150,17 @@ class PlanningTests(unittest.TestCase):
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_login_uses_mobile_transport_agent(self):
+        client = Client(PROFILE)
+        self.addCleanup(client.close)
+        with patch.object(client.session, "request") as send:
+            send.return_value.status_code = 200
+            send.return_value.json.return_value = {}
+            client._request("POST", "https://api-webetu.mesrs.dz/api", "/authentication/v1/",
+                            json={"username": "test", "password": "test"})
+        self.assertEqual(client.session.headers["User-Agent"], "okhttp/4.12.0")
+        self.assertEqual(send.call_count, 1)
+
     def test_details_are_json_strings_and_signed_body_is_sent_verbatim(self):
         client = Client(PROFILE)
         client.context = {"uuid": "test-account", "wilaya": "test-region", "residence": 10, "token": "web-token"}
