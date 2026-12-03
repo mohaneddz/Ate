@@ -24,6 +24,7 @@ Both installers ask how many days to keep booked and start background checks. Up
 | Command | Purpose |
 | --- | --- |
 | `res show` | See current and upcoming meals. |
+| `res cancel 2026-12-06 breakfast` | Cancel one meal; omit the meal to cancel all reservations on that date. Pause the standing order first to prevent rebooking. |
 | `res 3` | Keep the next three days booked. |
 | `res until 10-12` | Keep booking through October 12. |
 | `res config` | See account, order, and check settings. |

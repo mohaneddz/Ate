@@ -624,6 +624,32 @@ def run(argv: list[str], console: Console | None = None, store: Store | None = N
             return result
         append_activity(store, f"Order changed: through {target.isoformat()}.")
         return legacy(console, ["run", "--force"])
+    if command == "cancel":
+        if len(argv) not in (2, 3) or (len(argv) == 3 and argv[2].lower() not in MEALS.values()):
+            raise ValueError(f"Use {prog()} cancel YYYY-MM-DD [breakfast|lunch|dinner].")
+        target = parse_day(argv[1], today)
+        meal = argv[2].lower() if len(argv) == 3 else None
+        with store.lock():
+            profile = store.read("profile")
+            if not profile:
+                raise BookingError("Account setup is missing.")
+            client = Client(profile)
+            try:
+                client.login()
+                rows = client.reservations()
+                selected = [r for r in rows if r["date_reserve"] == target.isoformat()
+                            and (meal is None or MEALS[meal_number(r)] == meal)]
+                for row in selected:
+                    client.cancel(int(row["id"]))
+                    remaining = client.reservations()
+                    if any(str(r.get("id")) == str(row["id"]) for r in remaining):
+                        raise BookingError(f"Cancellation could not be verified for {target} {MEALS[meal_number(row)]}.")
+                    console.print(f"Cancelled: {target} {MEALS[meal_number(row)]}.")
+                if not selected:
+                    console.print("No matching reservations found.")
+            finally:
+                client.close()
+        return 0
     if command in ("show", "today"):
         if len(argv) != 1:
             raise ValueError(f"Use {prog()} {command} without extra arguments.")

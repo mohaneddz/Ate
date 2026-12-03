@@ -89,6 +89,8 @@ class Client:
         try:
             return response.json()
         except ValueError:
+            if method == "DELETE" and path.startswith("/reservemeal/"):
+                return response.text
             if path == "/reservemeal" and response.text.strip() == "Reserved":
                 return "Reserved"
             raise ApiError("The service returned an unexpected response format.") from None
@@ -157,3 +159,7 @@ class Client:
         # The official app sends details as JSON strings inside the JSON body.
         body = {**self.context, "details": [compact_json(detail)]}
         return self._onou("POST", "/reservemeal", body=body, token="Bearer " + self.meal_token)
+
+    def cancel(self, reservation_id: int):
+        return self._onou("DELETE", f"/reservemeal/{int(reservation_id)}",
+                          body=self.context, token="Bearer " + self.meal_token)
