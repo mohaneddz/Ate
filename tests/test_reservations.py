@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 import os
 from pathlib import Path
 import tempfile
@@ -9,11 +9,12 @@ from zoneinfo import ZoneInfo
 import requests
 
 from reserve_cli.api import ApiError, Client, compact_json, signed_headers, stage_label
-from reserve_cli.booking import (BookingError, apply_plan, make_plan, order_dates)
+from reserve_cli.booking import (PENDING_GRACE, BookingError, apply_plan, make_plan, order_dates)
 from reserve_cli.cli import execute, main, parser
 from reserve_cli.store import Store, StoreError
 
 MONDAY = date(2026, 10, 5)
+NOW = datetime(2026, 10, 3, 12, 0, tzinfo=timezone.utc)
 PROFILE = {"dorm_id": 10, "main_id": 20, "signing_key": "test-only-key"}
 DEPOTS = [
     {"id": 10, "nameFR": "Dorm", "nameAR": "إقامة", "breakfast": True, "lunch": True, "dinner": True},
@@ -113,23 +114,61 @@ class PlanningTests(unittest.TestCase):
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(store.read("journal")[plan[0].key]["state"], "confirmed")
 
-    def test_uncertain_submission_cannot_be_repeated(self):
+    def test_uncertain_submission_is_not_repeated_within_grace(self):
         client = FakeClient(timeout=True, accepted=False)
         store = MemoryStore()
-        plan = make_plan([MONDAY], PROFILE, DEPOTS, [])
-        with self.assertRaisesRegex(BookingError, "unconfirmed"):
-            apply_plan(client, store, plan, lambda _: None)
-        with self.assertRaisesRegex(BookingError, "earlier attempt"):
-            apply_plan(client, store, plan, lambda _: None)
+        plan = make_plan([MONDAY], PROFILE, DEPOTS, [])[:1]
+        with self.assertRaisesRegex(BookingError, "not confirmed yet"):
+            apply_plan(client, store, plan, lambda _: None, now=NOW)
+        self.assertEqual(store.read("journal")[plan[0].key]["state"], "pending")
+        with self.assertRaisesRegex(BookingError, "not confirmed yet"):
+            apply_plan(client, store, plan, lambda _: None, now=NOW + PENDING_GRACE - timedelta(minutes=1))
         self.assertEqual(len(client.calls), 1)
 
-    def test_pending_dinner_blocks_before_breakfast_write(self):
+    def test_uncertain_submission_is_retried_after_grace(self):
+        client = FakeClient(timeout=True, accepted=False)
+        store = MemoryStore()
+        plan = make_plan([MONDAY], PROFILE, DEPOTS, [])[:1]
+        with self.assertRaises(BookingError):
+            apply_plan(client, store, plan, lambda _: None, now=NOW)
+        client.timeout, client.accepted = False, True
+        lines = []
+        apply_plan(client, store, plan, lines.append, now=NOW + PENDING_GRACE)
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(store.read("journal")[plan[0].key]["state"], "confirmed")
+        self.assertTrue(any(line.startswith("Retrying") for line in lines))
+
+    def test_pending_without_timestamp_is_retried(self):
         client, store = FakeClient(), MemoryStore()
         plan = make_plan([MONDAY], PROFILE, DEPOTS, [])
-        store.write("journal", {plan[-1].key: {"state": "pending"}})
-        with self.assertRaises(BookingError):
-            apply_plan(client, store, plan, lambda _: None)
-        self.assertEqual(client.calls, [])
+        store.write("journal", {plan[1].key: {"state": "pending"}})
+        apply_plan(client, store, plan, lambda _: None, now=NOW)
+        self.assertEqual(len(client.calls), 3)
+
+    def test_fresh_pending_meal_does_not_block_other_meals(self):
+        client, store = FakeClient(), MemoryStore()
+        plan = make_plan([MONDAY], PROFILE, DEPOTS, [])
+        store.write("journal", {plan[-1].key: {"state": "pending", "at": NOW.isoformat()}})
+        with self.assertRaisesRegex(BookingError, "dinner not confirmed yet"):
+            apply_plan(client, store, plan, lambda _: None, now=NOW + timedelta(minutes=5))
+        self.assertEqual([call[1] for call in client.calls], [1, 2])
+
+    def test_unconfirmed_meal_does_not_stop_later_meals(self):
+        client = FakeClient()
+        original = client.reserve
+
+        def lose_lunch(day, meal, depot):
+            if meal == 2:
+                client.calls.append((day, meal, depot))
+                raise ApiError("Simulated lost response")
+            return original(day, meal, depot)
+        client.reserve = lose_lunch
+        store = MemoryStore()
+        plan = make_plan([MONDAY], PROFILE, DEPOTS, [])
+        with self.assertRaisesRegex(BookingError, "lunch not confirmed yet"):
+            apply_plan(client, store, plan, lambda _: None, now=NOW)
+        journal = store.read("journal")
+        self.assertEqual([journal[item.key]["state"] for item in plan], ["confirmed", "pending", "confirmed"])
 
     def test_pending_is_reconciled_if_now_visible(self):
         client, store = FakeClient([row(1)]), MemoryStore()

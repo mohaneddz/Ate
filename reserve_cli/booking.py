@@ -1,12 +1,15 @@
 """Plan meals and verify every write against the service's reservation list."""
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 import unicodedata
 
 from .api import ApiError
 
 # The original 2.5.0 app's date picker offers tomorrow through today + 3.
 BOOKING_WINDOW_DAYS = 3
+# How long the server gets to list a booking whose response was lost before Ate
+# assumes the submission never landed and resubmits it.
+PENDING_GRACE = timedelta(minutes=30)
 MEALS = {1: "breakfast", 2: "lunch", 3: "dinner"}
 
 
@@ -100,14 +103,36 @@ def order_dates(order, today):
     return dates, max(0, (end - max(eligible_end, today)).days)
 
 
-def apply_plan(client, store, plan, emit=print):
+def pending_is_stale(entry, now):
+    """A pending attempt the server still does not list after the grace period never landed."""
+    try:
+        started = datetime.fromisoformat(entry["at"])
+    except (KeyError, TypeError, ValueError):
+        # Entries written before timestamps existed are at least hours old.
+        return True
+    return now - started >= PENDING_GRACE
+
+
+def apply_plan(client, store, plan, emit=print, now=None):
+    now = now or datetime.now(timezone.utc)
     journal = store.read("journal", {})
-    # Check the complete plan before the first write.
+    waiting = []
+    # The plan was built from a fresh reservation list, so a pending meal without an
+    # existing ID is still absent on the server.
     for item in plan:
-        if not item.existing_id and journal.get(item.key, {}).get("state") == "pending":
-            raise BookingError(f"{item.day} {item.label} has an unconfirmed earlier attempt. "
-                               "Check the official app before using clear-pending.")
+        entry = journal.get(item.key, {})
+        if item.existing_id or entry.get("state") != "pending":
+            continue
+        if pending_is_stale(entry, now):
+            journal.pop(item.key)
+            store.write("journal", journal)
+            emit(f"Retrying {item.day} {item.label}: the earlier attempt never appeared on the server.")
+        else:
+            waiting.append(item)
+    unconfirmed = []
     for item in plan:
+        if item in waiting:
+            continue
         if item.existing_id:
             journal[item.key] = {"state": "confirmed", "id": item.existing_id, "depot": item.depot["id"]}
             store.write("journal", journal)
@@ -120,7 +145,7 @@ def apply_plan(client, store, plan, emit=print):
             store.write("journal", journal)
             emit(f"Already reserved: {item.day} {item.label} (#{match['id']}).")
             continue
-        journal[item.key] = {"state": "pending", "depot": item.depot["id"]}
+        journal[item.key] = {"state": "pending", "depot": item.depot["id"], "at": now.isoformat()}
         store.write("journal", journal)
         failure = None
         result = None
@@ -132,8 +157,8 @@ def apply_plan(client, store, plan, emit=print):
         try:
             match = matching_reservation(client.reservations(), item)
         except (ApiError, BookingError):
-            raise BookingError(f"Could not verify {item.day} {item.label}. The attempt is saved as pending; "
-                               "it will not be submitted again automatically.") from None
+            raise BookingError(f"Could not verify {item.day} {item.label}. The attempt is saved as pending "
+                               "and will be checked again before any resubmission.") from None
         if not match:
             rejected = isinstance(result, dict) and (
                 result.get("success") is False or
@@ -143,7 +168,15 @@ def apply_plan(client, store, plan, emit=print):
                 store.write("journal", journal)
                 raise BookingError(f"The service rejected {item.day} {item.label}. No reservation was confirmed.")
             suffix = " after a network/service error" if failure else ""
-            raise BookingError(f"{item.day} {item.label} remains unconfirmed{suffix}; automatic resubmission is blocked.")
+            emit(f"{item.day} {item.label} remains unconfirmed{suffix}.")
+            unconfirmed.append(item)
+            continue
         journal[item.key] = {"state": "confirmed", "id": match["id"], "depot": item.depot["id"]}
         store.write("journal", journal)
         emit(f"Confirmed: {item.day} {item.label} (#{match['id']}).")
+    open_items = waiting + unconfirmed
+    if open_items:
+        names = ", ".join(f"{item.day} {item.label}" for item in sorted(open_items, key=lambda i: i.key))
+        minutes = int(PENDING_GRACE.total_seconds() // 60)
+        raise BookingError(f"{names} not confirmed yet; resubmitting automatically if still missing "
+                           f"after {minutes} minutes.")
