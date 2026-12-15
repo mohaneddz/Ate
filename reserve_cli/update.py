@@ -245,7 +245,8 @@ def install_windows() -> str:
         try:
             if status_file.stat().st_mtime < started - 1:
                 continue
-            text = status_file.read_text(encoding="utf-8", errors="replace").strip()
+            # Windows PowerShell 5.1 writes the status file with a byte order mark.
+            text = status_file.read_text(encoding="utf-8-sig", errors="replace").strip()
         except OSError:
             continue
         if text.startswith("ok "):
