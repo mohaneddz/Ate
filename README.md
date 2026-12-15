@@ -43,6 +43,8 @@ Webetu opens reservations only a few days ahead. Ate checks again later; it cann
 
 If the university login is rejected twice in a row, 30 minutes apart, Ate suspends automatic booking so it does not keep retrying a bad password. A suspended run writes one line to the log per day, and `res show`, `res log`, `res plan` and `res doctor` all warn about it. Run `res auth` to sign in again. A one-off server error at any other step only delays the next attempt.
 
+If a reservation request gets no clear answer, Ate holds that meal for 30 minutes so a booking the server is still processing is not made twice. It keeps booking the other meals in the meantime. If the meal still isn't on the server after 30 minutes, Ate submits it again on its own.
+
 ## Updates
 
 Ate checks GitHub for a newer release once a day during its background run and installs it by itself. It downloads only from this project's release page and checks the published SHA-256 before changing anything. If Telegram alerts are on, you get a message when the version changes.
